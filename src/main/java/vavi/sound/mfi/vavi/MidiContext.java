@@ -10,7 +10,12 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import javax.sound.midi.InvalidMidiDataException;
 import javax.sound.midi.MidiEvent;
 
@@ -18,6 +23,7 @@ import vavi.sound.mfi.ChannelMessage;
 import vavi.sound.mfi.InvalidMfiDataException;
 import vavi.sound.mfi.MfiEvent;
 import vavi.sound.mfi.MfiMessage;
+import vavi.sound.mfi.NoteMessage;
 import vavi.sound.mfi.Track;
 import vavi.sound.mfi.vavi.sequencer.MfiValueExclusive;
 import vavi.sound.mfi.vavi.track.TempoMessage;
@@ -112,11 +118,54 @@ public class MidiContext {
     /** whether a channel message of the sequence is on the channel, index is pseudo MIDI channel */
     private final boolean[] usedChannels = new boolean[MAX_MIDI_CHANNELS];
 
+    /** the longest gate time a note message can have */
+    private static final int MAX_GATE_TIME = 255;
+
+    /** the notes the next one goes on, and the ones which go on the one before */
+    private final Set<NoteMessage> tiedToNext = Collections.newSetFromMap(new IdentityHashMap<>()),
+            tiedToPrevious = Collections.newSetFromMap(new IdentityHashMap<>());
+
     /**
-     * Finds the channels the sequence uses, which a melody on {@link #CHANNEL_DRUM} must not be
+     * Finds the ties of a track. A note longer than a gate time can tell is written as notes of
+     * the longest gate time, each followed by one of the same key a tick before it ends. Any other
+     * note on a key still sounding is a note of its own, and is struck.
+     */
+    private void findTies(Track mfiTrack) {
+        Map<Integer, NoteMessage> lasts = new HashMap<>();
+        Map<Integer, Long> ends = new HashMap<>();
+        long current = 0;
+        for (int i = 0; i < mfiTrack.size(); i++) {
+            MfiMessage message = mfiTrack.get(i).getMessage();
+            current += message.getDelta();
+            if (!(message instanceof NoteMessage note) || note.getVelocity() == 0) continue;
+            int key = note.getVoice() << 8 | (note.getNote() & 0xff);
+            NoteMessage last = lasts.put(key, note);
+            Long end = ends.put(key, current + note.getGateTime());
+            if (last != null && last.getGateTime() == MAX_GATE_TIME && current == end - 1) {
+                tiedToNext.add(last);
+                tiedToPrevious.add(note);
+            }
+        }
+    }
+
+    /** whether the note goes on in the next one of its key, it has no note off */
+    public boolean isTiedToNext(NoteMessage note) {
+        return tiedToNext.contains(note);
+    }
+
+    /** whether the note is the rest of the one before of its key, it has no note on */
+    public boolean isTiedToPrevious(NoteMessage note) {
+        return tiedToPrevious.contains(note);
+    }
+
+    /**
+     * Finds the ties, and the channels the sequence uses, which a melody on {@link #CHANNEL_DRUM} must not be
      * moved to. An audio channel is not a MIDI one.
      */
     public void setTracks(Track[] mfiTracks) {
+        for (Track mfiTrack : mfiTracks) {
+            findTies(mfiTrack);
+        }
         for (int t = 0; t < mfiTracks.length; t++) {
             for (int i = 0; i < mfiTracks[t].size(); i++) {
                 MfiMessage message = mfiTracks[t].get(i).getMessage();

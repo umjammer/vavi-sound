@@ -8,6 +8,8 @@ package vavi.sound.mfi.vavi;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.NoSuchElementException;
 import javax.sound.midi.InvalidMidiDataException;
 import javax.sound.midi.MidiEvent;
@@ -57,6 +59,11 @@ public class VaviNoteMessage extends NoteMessage
     public MidiEvent[] getMidiEvents(MidiContext context)
         throws InvalidMidiDataException {
 
+        // a silent one, which as a note on of velocity 0 would release the key
+        if (getVelocity() == 0) {
+            return new MidiEvent[0];
+        }
+
         int voice    = getVoice();
         int velocity = getVelocity() * 2;
         int length   = getGateTime();
@@ -68,24 +75,28 @@ public class VaviNoteMessage extends NoteMessage
         pitch = context.retrievePitch(channel, pitch);
         channel = context.retrieveChannel(channel);
 
-        MidiEvent[] events = new MidiEvent[2];
+        List<MidiEvent> events = new ArrayList<>();
         ShortMessage shortMessage = new ShortMessage();
         shortMessage.setMessage(ShortMessage.NOTE_ON,
                                 channel,
                                 pitch,
                                 velocity);
 //logger.log(Level.TRACE, "note: " + channel + ": " + pitch);
-        events[0] = new MidiEvent(shortMessage, context.getCurrent());
+        if (!context.isTiedToPrevious(this)) {
+            events.add(new MidiEvent(shortMessage, context.getCurrent()));
+        }
 
         shortMessage = new ShortMessage();
         shortMessage.setMessage(ShortMessage.NOTE_OFF,
                                 channel,
                                 pitch,
                                 0);
-        events[1] = new MidiEvent(shortMessage, context.getCurrent() + length);
+        if (!context.isTiedToNext(this)) {
+            events.add(new MidiEvent(shortMessage, context.getCurrent() + length));
+        }
 
         // each origin right before its note, the track keeps the order of the events of a tick
-        return context.withOrigins(mfiChannel, events);
+        return context.withOrigins(mfiChannel, events.toArray(MidiEvent[]::new));
     }
 
     /**
